@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>tx-scanner</title>
-<meta name="description" content="Wallet balances and transaction history for BNB Smart Chain and Tron.">
+<meta name="description" content="Wallet balances and transaction history for BNB Smart Chain, Ethereum, Base and Tron.">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%232f6fed'/%3E%3Cpath d='M9 11h14M9 16h10M9 21h14' stroke='white' stroke-width='2.5' stroke-linecap='round'/%3E%3C/svg%3E">
 <style>
   :root {
@@ -377,17 +377,25 @@
       state.detected = null;
       setAddressHint("");
     } else {
+      let others = [];
       try {
-        state.detected = (await api("/api/detect", { address })).chain;
+        const found = await api("/api/detect", { address });
+        state.detected = found.chain;
+        // A 0x… address is valid on every EVM chain; the first one is used unless another is picked.
+        others = (found.chains || []).filter((key) => key !== found.chain && state.chains[key]);
       } catch (_) {
         state.detected = null;
       }
       if (els.chain.value) {
         setAddressHint("");
       } else if (state.detected) {
-        setAddressHint(`Detected: ${state.chains[state.detected].name}`);
+        const names = others.map((key) => state.chains[key].name);
+        const also = names.length
+          ? ` For ${names.length > 1 ? `${names.slice(0, -1).join(", ")} or ${names[names.length - 1]}` : names[0]}, pick it under Chain.`
+          : "";
+        setAddressHint(`Detected: ${state.chains[state.detected].name}.${also}`);
       } else {
-        setAddressHint("This doesn't look like a BSC (0x…) or Tron (T…) address.", true);
+        setAddressHint("This doesn't look like a 0x… (BSC, Ethereum, Base) or T… (Tron) address.", true);
       }
     }
     renderChips();

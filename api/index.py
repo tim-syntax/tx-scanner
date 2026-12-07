@@ -15,13 +15,12 @@ if str(ROOT) not in sys.path:
 from fastapi import FastAPI, Query  # noqa: E402
 from fastapi.responses import FileResponse, JSONResponse  # noqa: E402
 
-from chains import CHAINS, detect_chain  # noqa: E402
+from chains import CHAINS, detect_chains  # noqa: E402
 from scanner import (  # noqa: E402
     DEFAULT_VIEW,
     MAX_VIEW,
     ScanError,
     UpstreamError,
-    chain_key,
     get_assets,
     get_chain,
     get_history,
@@ -71,9 +70,12 @@ def chains():
 
 @app.get("/api/detect")
 def detect(address: str):
-    """Which chain an address belongs to, or null. Checks the format only; no network requests."""
-    chain = detect_chain(address.strip())
-    return {"chain": chain_key(chain) if chain else None}
+    """The chain used for an address by default (or null), and every chain it's valid on.
+
+    Checks the format only; no network requests. A 0x... address is valid on every EVM chain.
+    """
+    keys = detect_chains(address.strip())
+    return {"chain": keys[0] if keys else None, "chains": keys}
 
 
 @app.get("/api/balances")

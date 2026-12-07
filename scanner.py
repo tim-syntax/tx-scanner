@@ -9,7 +9,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
-from chains import CHAINS, ConfigError, HistoryUnavailable, Token, detect_chain
+from chains import CHAINS, ConfigError, HistoryUnavailable, Token, detect_chain, detect_chains
 
 DEFAULT_VIEW = 10
 MAX_VIEW = 200
@@ -75,6 +75,11 @@ def resolve_chain(address, chain=None):
     if not chain.is_valid_address(address):
         raise ScanError(f"invalid {chain.name} address: {address}")
     return chain
+
+
+def other_chains(address, chain):
+    """Return [(key, name)] of the other chains address is also valid on (0x... fits every EVM chain)."""
+    return [(key, CHAINS[key].name) for key in detect_chains(address.strip()) if CHAINS[key] is not chain]
 
 
 def load_tokens(chain):

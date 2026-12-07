@@ -1,8 +1,11 @@
-"""EVM-compatible chains (BNB Smart Chain, Ethereum, Polygon, ...) via JSON-RPC."""
+"""EVM-compatible chains (BNB Smart Chain, Ethereum, Base, Polygon, ...) via JSON-RPC."""
 
+import calendar
 import re
 import time
+from dataclasses import dataclass
 from decimal import Decimal
+from typing import Optional
 
 from .base import (
     MAX_HISTORY_PAGES,
@@ -28,12 +31,7 @@ LATEST_ROUND_DATA = "0xfeaf968c"
 MAX_PRICE_AGE_SECONDS = 3600
 
 NATIVE_DECIMALS = 18
-NODEREAL_KEY_NAME = "NODEREAL_API_KEY"
-NODEREAL_KEY_PLACEHOLDER = "your_nodereal_api_key_here"
 HISTORY_PAGE_SIZE = 100
-# nr_getAssetTransfers groups results by category, so each one is requested separately
-# to find the newest transactions overall. Tokens go first: see Chain.collect_history.
-TRANSFER_CATEGORIES = ("20", "external", "internal")
 
 
 def _hex_to_int(value):
@@ -41,11 +39,19 @@ def _hex_to_int(value):
 
 
 def _token_decimals(value):
-    """NodeReal's docs describe this field as hex, but responses contain plain numbers like '18'."""
+    """Read decimals sent as hex ('0x12') or as a plain number ('18'). None if missing.
+
+    NodeReal's docs describe this field as hex, but its responses contain plain numbers.
+    """
     try:
         return int(str(value), 0)
     except ValueError:
         return None
+
+
+def _iso_to_unix(text):
+    """'2024-05-01T12:34:56.000Z' -> Unix time in seconds."""
+    return calendar.timegm(time.strptime(text[:19], "%Y-%m-%dT%H:%M:%S"))
 
 
 def decode_string(hex_result):
@@ -56,12 +62,122 @@ def decode_string(hex_result):
     return raw[64:64 + length].decode(errors="ignore")
 
 
+# --- history APIs ---------------------------------------------------------
+# EVM nodes can't list an address's transactions, so history comes from an indexer.
+# NodeReal and Alchemy offer the same kind of "asset transfers" method, but their
+# parameters and responses differ in the details, so each one is converted to a Transfer.
+
+
+@dataclass
+class Transfer:
+    """One row from a history API, in the same form whichever API it came from."""
+
+    category: str  # "token", "external" (the transaction's own value) or "internal" (sent by a contract)
+    tx_hash: str
+    sender: str  # lowercase
+    receiver: str  # lowercase; "" if the transaction created a contract
+    value: int  # raw amount, before decimals
+    asset: Optional[str]  # symbol, if the API knows it
+    decimals: Optional[int]  # tokens only; None if the API doesn't know them
+    contract: str  # token contract; "" for the native coin
+    timestamp: int  # Unix time in seconds
+    success: bool
+    row_id: str  # the same for one transfer, whichever side (from/to) it was requested from
+
+
+class TransfersApi:
+    """Base class for a history API. Subclasses set the fields below and implement parse."""
+
+    name = ""
+    signup_url = ""
+    key_name = ""  # the setting that holds the API key
+    key_placeholder = None  # a value that means the key hasn't been filled in
+    method = ""
+    # Each category is requested separately, so a token transfer can be seen before the
+    # same transaction's 0-value call. Tokens go first: see Chain.collect_history.
+    categories = ()
+    extra_params = {}
+
+    def __init__(self, url):
+        self.url = url  # the API key is added to the end
+
+    @staticmethod
+    def parse(row) -> Transfer:
+        raise NotImplementedError
+
+
+class NodeReal(TransfersApi):
+    """nr_getAssetTransfers. Supports BSC and Ethereum."""
+
+    name = "NodeReal"
+    signup_url = "https://nodereal.io"
+    key_name = "NODEREAL_API_KEY"
+    key_placeholder = "your_nodereal_api_key_here"
+    method = "nr_getAssetTransfers"
+    categories = ("20", "external", "internal")
+
+    @staticmethod
+    def parse(row):
+        return Transfer(
+            category="token" if row["category"] == "20" else row["category"],
+            tx_hash=row["hash"],
+            sender=(row.get("from") or "").lower(),
+            receiver=(row.get("to") or "").lower(),
+            value=_hex_to_int(row.get("value")),
+            asset=row.get("asset") or row.get("name"),
+            decimals=_token_decimals(row.get("decimal")),
+            contract=row.get("contractAddress") or "",
+            timestamp=row["blockTimeStamp"],
+            success=row.get("receiptsStatus") != 0,
+            row_id=f"{row['hash']}:{row['category']}:{row.get('logIndex')}:{row.get('traceIndex')}",
+        )
+
+
+class Alchemy(TransfersApi):
+    """alchemy_getAssetTransfers. Supports Base, Ethereum, Polygon, Arbitrum, Optimism and more."""
+
+    name = "Alchemy"
+    signup_url = "https://www.alchemy.com"
+    key_name = "ALCHEMY_API_KEY"
+    method = "alchemy_getAssetTransfers"
+    categories = ("erc20", "external", "internal")
+    # Without these, Alchemy leaves out timestamps and 0-value transfers (such as contract calls).
+    extra_params = {"withMetadata": True, "excludeZeroValue": False}
+
+    @staticmethod
+    def parse(row):
+        raw = row.get("rawContract") or {}
+        return Transfer(
+            category="token" if row["category"] == "erc20" else row["category"],
+            tx_hash=row["hash"],
+            sender=(row.get("from") or "").lower(),
+            receiver=(row.get("to") or "").lower(),
+            value=_hex_to_int(raw.get("value")),
+            asset=row.get("asset"),
+            decimals=_token_decimals(raw.get("decimal")),
+            contract=raw.get("address") or "",
+            timestamp=_iso_to_unix(row["metadata"]["blockTimestamp"]),
+            success=True,  # Alchemy's response doesn't say whether a transaction failed
+            row_id=row["uniqueId"],
+        )
+
+
 class EvmChain(Chain):
-    def __init__(self, name, tokens_file, rpc_url, native_usd_feed=None, nodereal_url=None, explorer_tx_url=None):
+    def __init__(
+        self,
+        name,
+        tokens_file,
+        rpc_url,
+        native_usd_feed=None,
+        native_usd_max_age=MAX_PRICE_AGE_SECONDS,
+        history_api=None,
+        explorer_tx_url=None,
+    ):
         super().__init__(name, tokens_file)
         self.rpc_url = rpc_url
         self.native_usd_feed = native_usd_feed  # Chainlink <native coin> / USD feed contract
-        self.nodereal_url = nodereal_url  # NodeReal endpoint for history; the API key is added to it
+        self.native_usd_max_age = native_usd_max_age  # seconds; an older price isn't shown
+        self.history_api = history_api  # a TransfersApi, or None if this chain has no history
         self.explorer_tx_url = explorer_tx_url
 
     def _rpc(self, method, params):
@@ -94,9 +210,9 @@ class EvmChain(Chain):
     def native_price_usd(self):
         if self.native_usd_feed is None:
             return None
-        return self.chainlink_price(self.native_usd_feed)
+        return self.chainlink_price(self.native_usd_feed, self.native_usd_max_age)
 
-    def chainlink_price(self, feed):
+    def chainlink_price(self, feed, max_age=MAX_PRICE_AGE_SECONDS):
         """Read the current price from a Chainlink feed contract on this chain."""
         decimals = int(self._call(feed, DECIMALS), 16)
         # latestRoundData() returns (roundId, answer, startedAt, updatedAt, answeredInRound)
@@ -105,7 +221,7 @@ class EvmChain(Chain):
         updated_at = int.from_bytes(data[96:128], "big")
         if answer <= 0:
             raise RuntimeError("invalid price from feed")
-        if time.time() - updated_at > MAX_PRICE_AGE_SECONDS:
+        if time.time() - updated_at > max_age:
             raise RuntimeError("price feed is out of date")
         return Decimal(answer).scaleb(-decimals)
 
@@ -120,76 +236,84 @@ class EvmChain(Chain):
 
         Further pages are requested only as they're needed.
         """
-        params = {"category": [category], "order": "desc", "maxCount": hex(HISTORY_PAGE_SIZE), side: address}
+        api = self.history_api
+        params = {
+            "category": [category],
+            "order": "desc",
+            "maxCount": hex(HISTORY_PAGE_SIZE),
+            side: address,
+            **api.extra_params,
+        }
         for _ in range(MAX_HISTORY_PAGES):
-            payload = {"jsonrpc": "2.0", "id": 1, "method": "nr_getAssetTransfers", "params": [params]}
+            payload = {"jsonrpc": "2.0", "id": 1, "method": api.method, "params": [params]}
             try:
-                response = post_json(self.nodereal_url + api_key, payload, timeout=30)
+                response = post_json(api.url + api_key, payload, timeout=30)
             except Exception as e:
                 # The key is part of the URL, so make sure it can never appear in an error message.
                 raise RuntimeError(str(e).replace(api_key, "<api key>")) from None
             if "error" in response:
                 message = str(response["error"].get("message", response["error"]))
                 raise RuntimeError(message.replace(api_key, "<api key>"))
-            transfers = response["result"].get("transfers") or []
+            result = response.get("result") or {}
+            transfers = result.get("transfers") or []
             yield from transfers
-            page_key = response["result"].get("pageKey")
+            page_key = result.get("pageKey")
             if not transfers or not page_key:
                 return
             params["pageKey"] = page_key
         raise HistoryLimitReached()
 
     def history(self, address, count):
-        if self.nodereal_url is None:
+        api = self.history_api
+        if api is None:
             return super().history(address, count)
-        api_key = get_setting(NODEREAL_KEY_NAME)
-        if not api_key or api_key == NODEREAL_KEY_PLACEHOLDER:
+        api_key = get_setting(api.key_name)
+        if not api_key or api_key == api.key_placeholder:
             raise HistoryUnavailable(
-                f"transaction history on {self.name} needs a NodeReal API key. "
-                f"Set {NODEREAL_KEY_NAME} in the .env file, or as an environment variable "
+                f"transaction history on {self.name} needs a free {api.name} API key ({api.signup_url}). "
+                f"Set {api.key_name} in the .env file, or as an environment variable "
                 f"(on Vercel: Project Settings > Environment Variables)."
             )
         rules = self.history_token_rules()
         sources = [
             (
-                self._parse_transfer(row, address.lower(), rules)
+                self._to_transaction(api.parse(row), address.lower(), rules)
                 for row in self._transfer_rows(api_key, category, side, address)
             )
-            for category in TRANSFER_CATEGORIES
+            for category in api.categories
             for side in ("fromAddress", "toAddress")
         ]
         return self.collect_history(sources, count)
 
-    def _parse_transfer(self, row, address, rules):
-        """Convert a NodeReal transfer. address must be lowercase, as NodeReal's addresses are."""
-        sender, receiver = row["from"].lower(), row["to"].lower()
-        direction = transfer_direction(address, sender, receiver)
-        value = _hex_to_int(row.get("value"))
-        is_token = row["category"] == "20"
+    def _to_transaction(self, transfer, address, rules):
+        """Convert a Transfer. address must be lowercase, as the Transfer's addresses are."""
+        direction = transfer_direction(address, transfer.sender, transfer.receiver)
+        is_token = transfer.category == "token"
+        is_zero_value_call = transfer.category == "external" and transfer.value == 0
 
         hidden = False
         if is_token:
-            kind = row.get("asset") or row.get("name") or "TOKEN"
-            decimals = _token_decimals(row.get("decimal"))
-            amount = None if decimals is None else Decimal(value).scaleb(-decimals)
-            hidden = self.is_hidden_token(rules, self.contract_key(row.get("contractAddress") or ""), amount)
-        elif row["category"] == "external" and value == 0 and direction != "IN":
+            kind = transfer.asset or "TOKEN"
+            decimals = transfer.decimals
+            amount = None if decimals is None else Decimal(transfer.value).scaleb(-decimals)
+            hidden = self.is_hidden_token(rules, self.contract_key(transfer.contract), amount)
+        elif is_zero_value_call and direction != "IN":
             kind, amount = "Contract call", None
         else:
-            kind, amount = row.get("asset") or "Native coin", Decimal(value).scaleb(-NATIVE_DECIMALS)
+            kind, amount = transfer.asset or "Native coin", Decimal(transfer.value).scaleb(-NATIVE_DECIMALS)
 
         return Transaction(
-            timestamp=row["blockTimeStamp"],
+            timestamp=transfer.timestamp,
             direction=direction,
             kind=kind,
-            tx_id=row["hash"],
+            tx_id=transfer.tx_hash,
             amount=amount,
-            counterparty=receiver if sender == address else sender,
-            success=row.get("receiptsStatus") != 0,
+            counterparty=transfer.receiver if transfer.sender == address else transfer.sender,
+            success=transfer.success,
             hidden=hidden,
             is_token_transfer=is_token,
-            # A token transfer also appears as a 0 BNB call; only the token row is kept.
-            is_bare_call=row["category"] == "external" and value == 0,
+            # A token transfer also appears as a 0-value call; only the token row is kept.
+            is_bare_call=is_zero_value_call,
             # A transfer to yourself comes back from both sides; it's kept once.
-            row_id=f"{row['hash']}:{row['category']}:{row.get('logIndex')}:{row.get('traceIndex')}",
+            row_id=transfer.row_id,
         )
