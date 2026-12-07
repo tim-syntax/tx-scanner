@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Show wallet balances and transaction history (BNB Smart Chain and Tron; more chains via chains/).
+"""Show wallet balances and transaction history (BNB Smart Chain, Ethereum, Base and Tron).
 
 Usage:
     py scan.py <address>                     all tokens in the chain's token list
@@ -7,7 +7,8 @@ Usage:
     py scan.py <address> token=<contract>    one token that isn't in the list
     py scan.py <address> mode=history        latest 10 transactions
     py scan.py <address> mode=history view=20    latest 20 transactions (up to 200)
-    py scan.py <address> chain=tron          pick the chain (default: detected from the address)
+    py scan.py <address> chain=eth           pick the chain: bsc, eth, base or tron
+                                             (default: detected from the address; 0x... is bsc)
     py scan.py                               asks for the address
 
 Token numbers are shown next to each balance in the default output.
@@ -23,6 +24,7 @@ from scanner import (
     get_chain,
     get_history,
     load_tokens,
+    other_chains,
     parse_list,
     parse_view,
     resolve_chain,
@@ -62,13 +64,26 @@ def parse_args(argv):
     return address, options
 
 
-def show_assets(chain, address, options):
+def or_list(items):
+    """['a', 'b', 'c'] -> 'a, b or c'"""
+    return items[0] if len(items) == 1 else f"{', '.join(items[:-1])} or {items[-1]}"
+
+
+def other_chains_note(address, chain):
+    """' (for Ethereum or Base, add chain=eth or chain=base)' if the address fits other chains too."""
+    others = other_chains(address, chain)
+    if not others:
+        return ""
+    return f" (for {or_list([name for _, name in others])}, add {or_list([f'chain={key}' for key, _ in others])})"
+
+
+def show_assets(chain, address, options, chain_note=""):
     if "token" in options and "list" in options:
         fail("use either list= or token=, not both")
     numbers = parse_list(options["list"], len(load_tokens(chain))) if "list" in options else None
     result = get_assets(chain, address, numbers=numbers, contract=options.get("token"))
 
-    print(f"Chain:   {result['chain_name']}")
+    print(f"Chain:   {result['chain_name']}{chain_note}")
     print(f"Address: {address}")
     balances = result["balances"]
     width = max(len(entry["symbol"]) for entry in balances)
@@ -85,13 +100,13 @@ def show_assets(chain, address, options):
         print(f"{label}{entry['symbol']:<{width}}  {amount}")
 
 
-def show_history(chain, address, options):
+def show_history(chain, address, options, chain_note=""):
     for option in ("list", "token"):
         if option in options:
             fail(f"{option}= only works with mode=default")
     result = get_history(chain, address, parse_view(options["view"]) if "view" in options else DEFAULT_VIEW)
 
-    print(f"Chain:   {result['chain_name']}")
+    print(f"Chain:   {result['chain_name']}{chain_note}")
     print(f"Address: {address}")
     transactions = result["transactions"]
     if not transactions:
@@ -126,14 +141,16 @@ def main():
         fail("view= only works with mode=history")
 
     try:
-        chain = get_chain(options["chain"]) if "chain" in options else None
+        picked = get_chain(options["chain"]) if "chain" in options else None
         if address is None:
-            address = input(f"Enter {chain.name if chain else 'wallet'} address: ").strip()
-        chain = resolve_chain(address, chain)
+            address = input(f"Enter {picked.name if picked else 'wallet'} address: ").strip()
+        chain = resolve_chain(address, picked)
+        # A detected 0x... address could be on any EVM chain, so say how to pick another one.
+        note = "" if picked else other_chains_note(address, chain)
         if mode == "history":
-            show_history(chain, address, options)
+            show_history(chain, address, options, note)
         else:
-            show_assets(chain, address, options)
+            show_assets(chain, address, options, note)
     except ScanError as e:
         fail(str(e))
 

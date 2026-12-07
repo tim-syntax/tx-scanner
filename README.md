@@ -1,16 +1,21 @@
 # tx-scanner
 
-A small Python tool that shows wallet balances on a blockchain. **BNB Smart Chain (BSC / BEP20)** and **Tron (TRC20)** are supported, and the code is set up so Ethereum and other chains can be added.
+A small Python tool that shows wallet balances and transaction history on a blockchain. Supported chains:
 
-It shows the native coin (BNB, TRX) and any tokens you list, such as USDT and USDC. You don't need an API key or extra packages; it reads directly from public nodes.
+- **BNB Smart Chain** (BSC, BEP20 tokens)
+- **Ethereum** (ERC20 tokens)
+- **Base** (Coinbase's Ethereum layer 2, ERC20 tokens)
+- **Tron** (TRC20 tokens)
 
-The chain is detected from the address: `0x...` is BSC and `T...` is Tron.
+It shows the native coin (BNB, ETH, TRX) and any tokens you list, such as USDT and USDC. Balances need no API key or extra packages; they're read directly from public nodes. Transaction history on BSC, Ethereum and Base needs a free API key (see Transaction history).
+
+The chain is detected from the address: `0x...` is BSC and `T...` is Tron. BSC, Ethereum and Base addresses look the same, so for Ethereum or Base, add `chain=eth` or `chain=base` (or pick the chain in the web app).
 
 You can use it two ways: a **web app** (below) or the **command line** (`scan.py`, see Usage).
 
 ## Web app
 
-The web app does everything the command line does, in a page: enter an address, pick tokens, and switch between **Balances** and **History**. The chain is detected as you type. Each check is saved in the page's URL, so you can bookmark or share it, e.g. `/?address=TYourAddress&mode=history&view=20`.
+The web app does everything the command line does, in a page: enter an address, pick tokens, and switch between **Balances** and **History**. The chain is detected as you type; for a `0x...` address on Ethereum or Base, pick it under **Chain**. Each check is saved in the page's URL, so you can bookmark or share it, e.g. `/?address=TYourAddress&mode=history&view=20`.
 
 ### Run it locally
 
@@ -21,16 +26,16 @@ pip install -r requirements-dev.txt
 uvicorn api.index:app --reload
 ```
 
-Then open http://127.0.0.1:8000. The API reads `NODEREAL_API_KEY` from `.env`, the same as the command line. Its endpoints are listed at http://127.0.0.1:8000/api/docs.
+Then open http://127.0.0.1:8000. The API reads `NODEREAL_API_KEY` and `ALCHEMY_API_KEY` from `.env`, the same as the command line. Its endpoints are listed at http://127.0.0.1:8000/api/docs.
 
 ### Deploy to Vercel
 
 1. Push the repository to GitHub and import it at [vercel.com/new](https://vercel.com/new). Leave the framework preset as **Other**; no build settings are needed.
-2. In **Project Settings > Environment Variables**, add `NODEREAL_API_KEY` (only needed for BSC history).
+2. In **Project Settings > Environment Variables**, add `NODEREAL_API_KEY` (for BSC and Ethereum history) and `ALCHEMY_API_KEY` (for Base history). Leave out the ones you don't need.
 3. Deploy. [`vercel.json`](vercel.json) sends every request to [`api/index.py`](api/index.py), which serves both the page and the API.
 
 Things to know:
-- **Anyone with the link can use it**, and every BSC history check spends your NodeReal quota (see Transaction history below). Keep the URL private, or turn on [Vercel's deployment protection](https://vercel.com/docs/security/deployment-protection).
+- **Anyone with the link can use it**, and every history check on BSC, Ethereum or Base spends your NodeReal or Alchemy quota (see Transaction history below). Keep the URL private, or turn on [Vercel's deployment protection](https://vercel.com/docs/security/deployment-protection).
 - Each request may run for up to 60 seconds (`maxDuration` in `vercel.json`). A history check with many filtered rows can come close to that; if it times out, ask for fewer transactions.
 
 ### API
@@ -38,7 +43,7 @@ Things to know:
 | Endpoint | Parameters | Returns |
 |----------|------------|---------|
 | `GET /api/chains` | | Supported chains and their token lists |
-| `GET /api/detect` | `address` | The chain an address belongs to, or `null` |
+| `GET /api/detect` | `address` | `chain`: the chain used by default, or `null`. `chains`: every chain the address is valid on (a `0x...` address fits BSC, Ethereum and Base) |
 | `GET /api/balances` | `address`, optional `chain`, `tokens=1,3,4` or `token=<contract>` | Balances, with USD for the native coin |
 | `GET /api/history` | `address`, optional `chain`, `view` (1-200, default 10) | Latest transactions, newest first |
 
@@ -75,7 +80,7 @@ Address: 0xYourAddress
 
 The number next to each token is what you use with `list=`.
 
-The USD value is shown for the native coin only (BNB, TRX). It uses the current price from Chainlink's BNB / USD and TRX / USD feeds on BSC, so it needs no API key. If the price can't be read or is more than an hour old, the balance still shows, with `(USD unavailable: <reason>)` next to it.
+The USD value is shown for the native coin only (BNB, ETH, TRX). It uses the current price from Chainlink's price feeds, so it needs no API key: BNB / USD and TRX / USD on BSC, and ETH / USD on Ethereum and on Base. If the price can't be read or is out of date (more than an hour old; 75 minutes on Ethereum, whose feed updates hourly), the balance still shows, with `(USD unavailable: <reason>)` next to it.
 
 A Tron address works the same way:
 
@@ -89,6 +94,23 @@ Address: TYourAddress
   1. TRX   1000 (320.00 USD)
   2. USDT  100.25
 ```
+
+For Ethereum or Base, add `chain=`. Without it, a `0x...` address is checked on BSC, and the output says how to pick another chain.
+
+```bash
+py scan.py 0xYourAddress chain=eth list=1,2,3
+py scan.py 0xYourAddress chain=base
+```
+
+```
+Chain:   Ethereum
+Address: 0xYourAddress
+  1. ETH   0.5 (1,250.00 USD)
+  2. USDT  100.25
+  3. USDC  0
+```
+
+On every chain, token 1 is the native coin, 2 is USDT and 3 is USDC.
 
 ### Only some tokens
 
@@ -128,7 +150,7 @@ Latest 10 transactions (times in UTC):
 ```
 
 - Tokens that aren't in the chain's token list are hidden, because they may be fake, even if they're named USDT. To see a real token, add it to the list.
-- USDT transfers of 0.1 or less are hidden. BNB and TRX transfers are always shown, however small.
+- USDT transfers of 0.1 or less are hidden, and so are USDC ones on Ethereum and Base. BNB, ETH and TRX transfers are always shown, however small.
 - The filters run before counting, so `view=10` means 10 transactions that pass them. If too many have to be skipped, the search stops after 10 pages per source and says older transactions may exist.
 - **Never copy an address from your history to send money.** Scammers send tiny amounts from look-alike addresses so that you'll paste the wrong one (address poisoning).
 
@@ -137,16 +159,22 @@ Latest 10 transactions (times in UTC):
 - TRX moved by a smart contract (internal transfers) isn't shown.
 - TRC10 amounts are raw numbers, because the response doesn't include their decimals.
 
-**BSC** needs a free [NodeReal](https://nodereal.io) API key, because public BSC nodes can't list an address's transactions.
-- It lists BNB transfers (including BNB moved by smart contracts), BEP20 transfers and other contract calls.
-- Each check uses at least 6 NodeReal calls, and more if many rows are filtered out. On the free plan, that's at most about 220 checks a day, based on NodeReal's published prices.
+**BSC and Ethereum** need a free [NodeReal](https://nodereal.io) API key, because public nodes can't list an address's transactions. Both chains use the same key.
+- It lists BNB or ETH transfers (including ones moved by smart contracts), BEP20 or ERC20 transfers, and other contract calls.
+- Each check uses at least 6 NodeReal calls, and more if many rows are filtered out. On the free plan, that's at most about 220 checks a day in total for both chains, based on NodeReal's published prices.
 
-To set up the key, copy `.env.example` to `.env` and fill in your key. Git ignores `.env`, so create it on each computer you use. (On Vercel, set it as an environment variable instead; see Deploy to Vercel.)
+**Base** needs a free [Alchemy](https://www.alchemy.com) API key, because NodeReal's history API doesn't cover Base. Use the key of an Alchemy app that has Base Mainnet enabled.
+- It lists ETH transfers (including ones moved by smart contracts), ERC20 transfers and other contract calls.
+- Failed transactions aren't marked `FAILED`, because Alchemy's response doesn't say whether a transaction failed.
+- Each check uses at least 6 Alchemy calls, and more if many rows are filtered out.
 
-The `.env` file contains one line:
+To set up the keys, copy `.env.example` to `.env` and fill in the keys you need. Git ignores `.env`, so create it on each computer you use. (On Vercel, set them as environment variables instead; see Deploy to Vercel.)
+
+The `.env` file has one line per key:
 
 ```
-NODEREAL_API_KEY=your_key
+NODEREAL_API_KEY=your_nodereal_key
+ALCHEMY_API_KEY=your_alchemy_key
 ```
 
 ### All options
@@ -158,13 +186,13 @@ NODEREAL_API_KEY=your_key
 | `token=` | `token=0x55d3...7955` | Show one token by contract address. |
 | `mode=` | `mode=history` | `default` shows assets; `history` shows transactions. |
 | `view=` | `view=20` | How many transactions to show with `mode=history`, from 1 to 200. Default is 10. |
-| `chain=` | `chain=tron` | Which chain to use (`bsc` or `tron`). By default it's detected from the address. |
+| `chain=` | `chain=eth` | Which chain to use: `bsc`, `eth`, `base` or `tron`. By default it's detected from the address, and `0x...` addresses use `bsc`. |
 
 Run `py scan.py help` to see this from the command line.
 
 ## Editing the token list
 
-Each chain has its own token list in [`tokens/`](tokens/): [`tokens/bsc.json`](tokens/bsc.json) and [`tokens/tron.json`](tokens/tron.json). For example:
+Each chain has its own token list in [`tokens/`](tokens/): [`bsc.json`](tokens/bsc.json), [`eth.json`](tokens/eth.json), [`base.json`](tokens/base.json) and [`tron.json`](tokens/tron.json). For example:
 
 ```json
 [
@@ -174,10 +202,11 @@ Each chain has its own token list in [`tokens/`](tokens/): [`tokens/bsc.json`](t
 ```
 
 - The order of the entries sets their numbers for `list=`. If you insert a token in the middle, the numbers after it shift.
-- `"native": true` marks the chain's own coin (BNB, TRX), which has no contract.
-- `"min_history_amount": "0.1"` hides history transfers of that amount or less. It's optional, and USDT has it on both chains.
-- Decimals differ between chains: USDT has 18 on BSC and 6 on Tron.
-- Get contract addresses from [bscscan.com](https://bscscan.com) or [tronscan.org](https://tronscan.org). Copy-cat tokens often use the same name, so make sure it's the official contract.
+- `"native": true` marks the chain's own coin (BNB, ETH, TRX), which has no contract.
+- `"min_history_amount": "0.1"` hides history transfers of that amount or less. It's optional. USDT has it on every chain, and USDC on Ethereum and Base, where 0-value USDC transfers are a common address-poisoning trick.
+- Decimals differ between chains: USDT has 18 on BSC and 6 on Ethereum, Base and Tron.
+- Tether doesn't issue USDT on Base itself. The USDT in the Base list is Ethereum's USDT moved over Base's official bridge.
+- Get contract addresses from [bscscan.com](https://bscscan.com), [etherscan.io](https://etherscan.io), [basescan.org](https://basescan.org) or [tronscan.org](https://tronscan.org). Copy-cat tokens often use the same name, so make sure it's the official contract. The same token has a different contract on each chain.
 
 ## Project layout
 
@@ -193,26 +222,31 @@ requirements.txt   web app dependencies (the command line needs none)
 chains/
   __init__.py      chain registry (CHAINS) - add new chains here
   base.py          Chain interface + token list loading
-  evm.py           EVM chains (BSC, Ethereum, Polygon, ...) via JSON-RPC
+  evm.py           EVM chains (BSC, Ethereum, Base, ...) via JSON-RPC; history via NodeReal or Alchemy
   tron.py          Tron via a node's HTTP API
   http.py          shared HTTPS helper
 tokens/
   bsc.json         token list for BNB Smart Chain
+  eth.json         token list for Ethereum
+  base.json        token list for Base
   tron.json        token list for Tron
 ```
 
 ### Adding a chain
 
-**Another EVM chain** (Ethereum, Polygon, Arbitrum, ...) uses the same code as BSC:
+**Another EVM chain** (Polygon, Arbitrum, ...) uses the same code as BSC, Ethereum and Base:
 
-1. Create `tokens/eth.json`, with the native coin first.
+1. Create `tokens/polygon.json`, with the native coin first.
 2. Add one line to `CHAINS` in [`chains/__init__.py`](chains/__init__.py):
    ```python
-   "eth": EvmChain("Ethereum", "eth.json", rpc_url="https://ethereum-rpc.publicnode.com"),
+   "polygon": EvmChain("Polygon", "polygon.json", rpc_url="https://polygon-bor-rpc.publicnode.com"),
    ```
-3. Run `py scan.py 0xYourAddress chain=eth`.
+3. Run `py scan.py 0xYourAddress chain=polygon`.
 
-To show USD for the native coin, also pass `native_usd_feed=` with that chain's Chainlink feed address. Without it, the balance prints with no USD value.
+Optional settings, as used by the chains already in `CHAINS`:
+- `native_usd_feed=`: that chain's Chainlink feed for the native coin, to show its USD value. If the feed updates less often than hourly, also set `native_usd_max_age=` (seconds).
+- `history_api=`: where `mode=history` gets transactions, e.g. `Alchemy("https://polygon-mainnet.g.alchemy.com/v2/")` or `NodeReal(...)` (NodeReal supports BSC and Ethereum only).
+- `explorer_tx_url=`: the block explorer's transaction link, for history.
 
 `0x...` addresses are detected as BSC because it's listed first in `CHAINS`, so other EVM chains need `chain=`.
 
@@ -232,6 +266,6 @@ pip3 install certifi
 
 or run `Install Certificates.command` from `/Applications/Python 3.x/`.
 
-**`invalid ... address`** or **`not a valid address`**: BSC addresses are `0x` followed by 40 hexadecimal characters. Tron addresses start with `T` and are 34 characters long; a single wrong character fails the checksum.
+**`invalid ... address`** or **`not a valid address`**: BSC, Ethereum and Base addresses are `0x` followed by 40 hexadecimal characters. Tron addresses start with `T` and are 34 characters long; a single wrong character fails the checksum.
 
-**Timeouts or rate-limit errors**: the public node is sometimes busy. Wait and try again, or change `rpc_url` for the chain in [`chains/__init__.py`](chains/__init__.py) to another endpoint, e.g. `https://bsc-dataseed1.binance.org` or `https://bsc-rpc.publicnode.com`.
+**Timeouts or rate-limit errors**: the public node is sometimes busy. Wait and try again, or change `rpc_url` for the chain in [`chains/__init__.py`](chains/__init__.py) to another endpoint, e.g. `https://bsc-dataseed1.binance.org` for BSC or `https://mainnet.base.org` for Base.
